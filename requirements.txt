@@ -1,3 +1,6 @@
 streamlit>=1.35
 requests
-pandas
+gspread>=6
+google-auth
+zxing-cpp
+Pillow
