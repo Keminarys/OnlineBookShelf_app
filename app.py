@@ -268,11 +268,54 @@ def render_shelf_page():
     shelf = sh.build_bookshelf()
     tools = research_tools()
     if shelf:
+        render_to_buy(shelf)
         render_summary(shelf)
     render_find_new(shelf, tools)
     if shelf:
         render_update_section(shelf, tools)
         render_series_list(shelf, tools)
+
+
+def render_to_buy(shelf):
+    """Wrapper at the top of the page: every released volume not owned yet, all series together."""
+    groups = []
+    for s in shelf:
+        missing = [v for v in range(1, s["total"] + 1) if v not in s["owned"] and v not in s["upcoming"]]
+        if missing or s["upcoming"]:
+            groups.append((s, missing))
+    n_missing = sum(len(m) for _, m in groups)
+    n_soon = sum(len(s["upcoming"]) for s, _ in groups)
+    label = f"🛒 To buy: {n_missing} volume{'s' if n_missing != 1 else ''} in {len([g for g in groups if g[1]])} series"
+    if n_soon:
+        label += f" · {n_soon} upcoming"
+    with st.expander(label, expanded=False):
+        if not groups:
+            st.success("Nothing left to buy: you own every released volume. 🎉")
+            return
+        st.markdown(SHELF_CSS, unsafe_allow_html=True)
+        for s, missing in groups:
+            parts = []
+            if missing:
+                parts.append(f"missing {compress(missing)}")
+            if s["upcoming"]:
+                parts.append(f"upcoming {compress(s['upcoming'])}")
+            st.markdown(f"**{html.escape(s['title'])}** · {' · '.join(parts)}")
+            tiles = []
+            for v in missing:
+                row = s["catalog"].get(v) or {}
+                name = row.get("title") or f"Volume {v}"
+                tiles.append(
+                    f'<div class="vol tobuy" title="{html.escape(name, quote=True)}">'
+                    f'{cover_html(row.get("cover", ""), row.get("isbn", ""))}<span>{v}</span></div>'
+                )
+            for v, row in sorted(s["upcoming"].items()):
+                name = row.get("title") or f"Volume {v}"
+                when = html.escape(row.get("date", "")) or "soon"
+                tiles.append(
+                    f'<div class="vol soon" title="{html.escape(name, quote=True)}">'
+                    f'{cover_html(row.get("cover", ""), row.get("isbn", ""))}<span>{v} · {when}</span></div>'
+                )
+            st.markdown('<div class="shelf">' + "".join(tiles) + "</div>", unsafe_allow_html=True)
 
 
 def render_summary(shelf):
