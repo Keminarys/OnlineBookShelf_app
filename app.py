@@ -268,7 +268,7 @@ def render_shelf_page():
     shelf = sh.build_bookshelf()
     tools = research_tools()
     if shelf:
-        render_to_buy(shelf)
+        render_to_buy(shelf, tools)
         render_summary(shelf)
     render_find_new(shelf, tools)
     if shelf:
@@ -276,7 +276,7 @@ def render_shelf_page():
         render_series_list(shelf, tools)
 
 
-def render_to_buy(shelf):
+def render_to_buy(shelf, tools):
     """Wrapper at the top of the page: every released volume not owned yet, all series together."""
     groups = []
     for s in shelf:
@@ -288,7 +288,14 @@ def render_to_buy(shelf):
     label = f"🛒 To buy: {n_missing} volume{'s' if n_missing != 1 else ''} in {len([g for g in groups if g[1]])} series"
     if n_soon:
         label += f" · {n_soon} upcoming"
+    checks = sh.load_checks()
     with st.expander(label, expanded=False):
+        stalest_first = sorted(shelf, key=lambda s: checks.get(sh.norm(s["title"]), ""))
+        if st.button(f"🔎 Check all {len(shelf)} series for new volumes", type="primary", key="check_all"):
+            run_update(stalest_first, tools)
+        oldest = min((checks.get(sh.norm(s["title"])) or "never" for s in shelf), default="never")
+        st.caption(f"Oldest check: {oldest} · about 3 web searches per series.")
+        render_pending()
         if not groups:
             st.success("Nothing left to buy: you own every released volume. 🎉")
             return
@@ -442,32 +449,41 @@ def render_find_new(shelf, tools):
 
 # ------------------------------------------------------------- update series
 def render_update_section(shelf, tools):
-    checks = sh.load_checks()
-    ordered = sorted(shelf, key=lambda s: checks.get(sh.norm(s["title"]), ""))
-    batch = ordered[:MAX_SERIES_PER_RUN]
-    c1, c2, c3 = st.columns(3)
-    if c1.button(f"🔄 Update {len(batch)} series", key="upd_all"):
-        run_update(batch, tools)
-    if c2.button("🖼️ Covers by ISBN", key="cov_all"):
+    c1, c2 = st.columns(2)
+    if c1.button("🖼️ Covers by ISBN", key="cov_all"):
         run_cover_completion()
-    if c3.button("🌐 Covers on the web", key="cov_web", disabled=image_search_tool() is None):
+    if c2.button("🌐 Covers on the web", key="cov_web", disabled=image_search_tool() is None):
         run_web_covers()
-
-    waiting = len(shelf) - len(batch)
-    st.caption(
-        "Updates the series checked longest ago: "
-        + ", ".join(f"{s['title']} ({checks.get(sh.norm(s['title'])) or 'never'})" for s in batch)
-        + (f". {waiting} more next time." if waiting else ".")
-    )
     render_cover_review()
+
+
+def render_pending():
+    """New volumes found by the last check, with the button that saves them."""
     pending = st.session_state.get("upd") or {}
     count = sum(len(v["proposals"]) for v in pending.values())
-    if pending:
-        st.info(
-            f"{count} proposed change(s) in {sum(1 for v in pending.values() if v['proposals'])} series: "
-            "review them in each series below, then apply."
-        )
-        st.button("✅ Apply ticked changes", type="primary", key="apply_all", disabled=count == 0, on_click=_apply_updates)
+    if not pending:
+        return
+    if count == 0:
+        st.success("Check finished: no new volume found.")
+        return
+    st.markdown("**🔔 Found by the last check**")
+    for title, state in pending.items():
+        adds = [p for p in state["proposals"] if p["action"] == "add"]
+        fills = [p for p in state["proposals"] if p["action"] == "fill"]
+        if not adds and not fills:
+            continue
+        bits = []
+        out = [p["volume"] for p in adds if not p["upcoming"]]
+        soon = [p["volume"] for p in adds if p["upcoming"]]
+        if out:
+            bits.append(f"new volume(s) {compress(out)}")
+        if soon:
+            bits.append(f"upcoming {compress(soon)}")
+        if fills:
+            bits.append(f"{len(fills)} detail(s) to fill in")
+        st.markdown(f"- **{html.escape(title)}**: " + ", ".join(bits))
+    st.caption("Review the details in each series below if you like (safe changes are pre-ticked).")
+    st.button("✅ Save the ticked changes", type="primary", key="apply_all", on_click=_apply_updates)
 
 
 def run_update(batch, tools, merge_pending: bool = False):
@@ -476,7 +492,9 @@ def run_update(batch, tools, merge_pending: bool = False):
     results = dict(st.session_state.get("upd") or {}) if merge_pending else {}
     checked = []
     with st.status("Updating series...", expanded=True) as status:
-        for s in batch:
+        bar = st.progress(0.0)
+        for n, s in enumerate(batch, 1):
+            bar.progress((n - 1) / len(batch), text=f"{n}/{len(batch)} · {s['title']}")
             status.write(f"**{s['title']}**")
             known_vols = set(s["catalog"]) | set(s["owned"]) | set(s["upcoming"])
             records, report = rs.research_series(
